@@ -60,6 +60,7 @@ enum Pick {
 pub struct Audio {
     nodes: Vec<Node>,
     sel: usize,
+    top: usize, // desde qué renglón se ve la lista
     dirty: Arc<AtomicBool>,
     last: Instant,
     want_inputs: bool,
@@ -147,7 +148,7 @@ impl Audio {
                 std::thread::sleep(Duration::from_secs(2));
             }
         });
-        Audio { nodes: Vec::new(), sel: 0, dirty, last: Instant::now(), want_inputs: false, cards: Vec::new(),
+        Audio { nodes: Vec::new(), sel: 0, top: 0, dirty, last: Instant::now(), want_inputs: false, cards: Vec::new(),
             pick: None,
             rows: Vec::new(),
             bar: (0, 0),
@@ -546,8 +547,10 @@ impl Tab for Audio {
             lines.push(Line::styled(format!(" {}", l("No hay audio (¿corre PipeWire?)", "No audio (is PipeWire running?)")), Style::new().fg(t.muted)));
         }
         let h = inner.height as usize;
-        let top = sel_line.saturating_sub(h.saturating_sub(2));
+        self.top = crate::keep_visible(self.top, sel_line, h, lines.len());
+        let top = self.top;
         f.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), inner);
+        crate::help::count(f.buffer_mut(), area, self.sel + 1, self.nodes.len(), Style::new().fg(t.muted));
         self.rows = node_lines
             .into_iter()
             .filter(|(li, _)| *li >= top && li - top < h)
@@ -621,7 +624,13 @@ impl Tab for Audio {
                     }
                 }
             };
+            let many = |at: usize, down: bool, n: usize| (0..n).fold(at, |i, _| step(i, down));
+            let page = self.pop_rows.len();
             match k.code {
+                KeyCode::PageDown => at = many(at, true, page),
+                KeyCode::PageUp => at = many(at, false, page),
+                KeyCode::Home | KeyCode::Char('g') => at = many(at, false, opts.len()),
+                KeyCode::End | KeyCode::Char('G') => at = many(at, true, opts.len()),
                 KeyCode::Down | KeyCode::Char('j') => at = step(at, true),
                 KeyCode::Up | KeyCode::Char('k') => at = step(at, false),
                 KeyCode::Enter | KeyCode::Char(' ') => {
@@ -636,10 +645,12 @@ impl Tab for Audio {
             self.pick = Some((opts, at));
             return true;
         }
+        if let Some(i) = crate::jump(&k, self.sel, self.nodes.len(), self.rows.len()) {
+            self.sel = i;
+            return true;
+        }
         match k.code {
             KeyCode::Char('p') => self.open_pick(ui),
-            KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1).min(self.nodes.len().saturating_sub(1)),
-            KeyCode::Up | KeyCode::Char('k') => self.sel = self.sel.saturating_sub(1),
             KeyCode::Right | KeyCode::Char('l') => self.nudge(5),
             KeyCode::Left | KeyCode::Char('h') => self.nudge(-5),
             KeyCode::Char('L') => self.nudge(1),
@@ -655,6 +666,19 @@ impl Tab for Audio {
             _ => return false,
         }
         true
+    }
+
+    fn hover(&mut self, x: u16, y: u16) {
+        if let Some((opts, at)) = &mut self.pick {
+            if self.pop.contains(Position { x, y })
+                && let Some(&(_, i)) = self.pop_rows.iter().find(|r| r.0 == y)
+                && !matches!(opts.get(i), Some(Pick::Head(_)))
+            {
+                *at = i;
+            }
+        } else if let Some(i) = self.row_at(y) {
+            self.sel = i;
+        }
     }
 
     fn scroll(&mut self, _x: u16, y: u16, down: bool, ui: &mut Ui) {
@@ -688,9 +712,8 @@ impl Tab for Audio {
         let on_bar = x >= self.bar.0 && x < self.bar.0 + self.bar.1;
         match b {
             MouseButton::Left if on_bar => self.volume_at(x),
-            MouseButton::Left if double => self.press(KeyCode::Enter, ui),
-            MouseButton::Right => self.mute(),
-            MouseButton::Middle => self.open_pick(ui),
+            MouseButton::Left if !double => self.press(KeyCode::Enter, ui),
+            MouseButton::Middle => self.mute(),
             _ => {}
         }
     }
@@ -699,6 +722,17 @@ impl Tab for Audio {
         if self.pick.is_none() {
             self.volume_at(x.clamp(self.bar.0, self.bar.0 + self.bar.1.saturating_sub(1)));
         }
+    }
+
+    fn help(&self) -> &'static [(&'static str, &'static str, &'static str)] {
+        &[
+            ("j k  ↑ ↓", "elegir (o pasar el ratón)", "pick (or hover)"),
+            ("h l  ← →", "volumen, de 5 en 5 · H y L, de 1 en 1 (o la rueda encima)", "volume, by 5 · H and L, by 1 (or the wheel over it)"),
+            ("0", "volumen al 100%", "volume to 100%"),
+            ("m", "mudo (o clic de en medio)", "mute (or middle click)"),
+            ("enter", "dejarla de predeterminada; en una app, cambiar por dónde suena", "make it the default; on an app, move where it plays"),
+            ("p", "el puerto o el perfil (audífonos, bocinas, HDMI…)", "the port or profile (headphones, speakers, HDMI…)"),
+        ]
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {

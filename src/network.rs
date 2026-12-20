@@ -57,6 +57,7 @@ pub struct Network {
     radio: bool,
     has_wifi: bool,
     sel: usize,
+    top: usize, // desde qué renglón se ve la lista
     last: Option<Instant>,
     busy: Option<String>,
     tx: Sender<Result<String, String>>,
@@ -170,6 +171,7 @@ impl Network {
             radio: false,
             has_wifi: false,
             sel: 0,
+            top: 0,
             last: None,
             busy: None,
             tx,
@@ -504,8 +506,13 @@ impl Tab for Network {
             ));
         }
         let h = inner.height as usize;
-        let top = sel_line.saturating_sub(h.saturating_sub(4));
+        // la contraseña y las preguntas van abajo de la lista: que se vean
+        let asking = self.pass.is_some() || self.forget.is_some() || self.confirm_down.is_some();
+        let at = if asking { lines.len().saturating_sub(1) } else { sel_line };
+        self.top = crate::keep_visible(self.top, at, h, lines.len());
+        let top = self.top;
         f.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), inner);
+        crate::help::count(f.buffer_mut(), area, self.sel + 1, self.rows().len(), Style::new().fg(t.muted));
         self.rows_at = item_lines
             .into_iter()
             .filter(|(li, _)| *li >= top && li - top < h)
@@ -542,9 +549,11 @@ impl Tab for Network {
             return true;
         }
         let n = self.rows().len();
+        if let Some(i) = crate::jump(&k, self.sel, n, self.rows_at.len()) {
+            self.sel = i;
+            return true;
+        }
         match k.code {
-            KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1).min(n.saturating_sub(1)),
-            KeyCode::Up | KeyCode::Char('k') => self.sel = self.sel.saturating_sub(1),
             KeyCode::Enter | KeyCode::Char(' ') => self.enter(),
             KeyCode::Char('r') if self.has_wifi => {
                 self.spawn(l("Buscando redes…", "Scanning…").to_string(), || {
@@ -566,6 +575,16 @@ impl Tab for Network {
             _ => return false,
         }
         true
+    }
+
+    fn help(&self) -> &'static [(&'static str, &'static str, &'static str)] {
+        &[
+            ("j k  ↑ ↓", "elegir (o pasar el ratón)", "pick (or hover)"),
+            ("enter", "conectar o desconectar (o clic)", "connect or disconnect (or click)"),
+            ("r", "buscar redes otra vez", "scan for networks again"),
+            ("w", "prender o apagar el Wi-Fi", "turn Wi-Fi on or off"),
+            ("f", "olvidar la red (dos veces; o clic de en medio)", "forget the network (twice; or middle click)"),
+        ]
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
@@ -608,9 +627,19 @@ impl Tab for Network {
         }
         self.sel = i;
         match b {
-            MouseButton::Left if double => self.press(KeyCode::Enter, ui),
-            MouseButton::Right => self.press(KeyCode::Char('f'), ui),
+            MouseButton::Left if !double => self.press(KeyCode::Enter, ui),
+            MouseButton::Middle => self.press(KeyCode::Char('f'), ui),
             _ => {}
+        }
+    }
+
+    fn hover(&mut self, _x: u16, y: u16) {
+        if self.pass.is_none()
+            && self.forget.is_none()
+            && self.confirm_down.is_none()
+            && let Some(&(_, i)) = self.rows_at.iter().find(|r| r.0 == y)
+        {
+            self.sel = i;
         }
     }
 

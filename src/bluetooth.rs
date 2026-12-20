@@ -163,6 +163,7 @@ pub struct Bluetooth {
     scanning: bool,
     devices: Vec<Device>,
     sel: usize,
+    top: usize, // desde qué renglón se ve la lista
     last: Option<Instant>,
     busy: Option<String>,
     tx: Sender<Result<String, String>>,
@@ -244,6 +245,7 @@ impl Bluetooth {
             scanning: false,
             devices: Vec::new(),
             sel: 0,
+            top: 0,
             last: None,
             busy: None,
             tx,
@@ -525,8 +527,12 @@ impl Tab for Bluetooth {
             ));
         }
         let h = inner.height as usize;
-        let top = sel_line.saturating_sub(h.saturating_sub(2));
+        // la pregunta va abajo de la lista: que se vea
+        let at = if self.forget.is_some() { lines.len().saturating_sub(1) } else { sel_line };
+        self.top = crate::keep_visible(self.top, at, h, lines.len());
+        let top = self.top;
         f.render_widget(Paragraph::new(lines).scroll((top as u16, 0)), inner);
+        crate::help::count(f.buffer_mut(), area, self.sel + 1, self.devices.len(), Style::new().fg(t.muted));
         self.rows = item_lines
             .into_iter()
             .filter(|(li, _)| *li >= top && li - top < h)
@@ -572,9 +578,11 @@ impl Tab for Bluetooth {
         let Some(adapter) = self.adapter.clone() else {
             return false;
         };
+        if let Some(i) = crate::jump(&k, self.sel, self.devices.len(), self.rows.len()) {
+            self.sel = i;
+            return true;
+        }
         match k.code {
-            KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1).min(self.devices.len().saturating_sub(1)),
-            KeyCode::Up | KeyCode::Char('k') => self.sel = self.sel.saturating_sub(1),
             KeyCode::Enter | KeyCode::Char(' ') => self.enter(),
             KeyCode::Char('s') => {
                 let on = !self.scanning;
@@ -621,6 +629,15 @@ impl Tab for Bluetooth {
         new
     }
 
+    fn hover(&mut self, _x: u16, y: u16) {
+        if self.asking().is_none()
+            && self.forget.is_none()
+            && let Some(&(_, i)) = self.rows.iter().find(|r| r.0 == y)
+        {
+            self.sel = i;
+        }
+    }
+
     fn scroll(&mut self, _x: u16, _y: u16, down: bool, _ui: &mut Ui) {
         if self.asking().is_none() && self.forget.is_none() {
             self.sel = if down { (self.sel + 1).min(self.devices.len().saturating_sub(1)) } else { self.sel.saturating_sub(1) };
@@ -634,10 +651,21 @@ impl Tab for Bluetooth {
         let Some(i) = self.rows.iter().find(|r| r.0 == y).map(|r| r.1) else { return };
         self.sel = i;
         match b {
-            MouseButton::Left if double => self.press(KeyCode::Enter, ui),
-            MouseButton::Right => self.press(KeyCode::Char('t'), ui),
+            MouseButton::Left if !double => self.press(KeyCode::Enter, ui),
+            MouseButton::Middle => self.press(KeyCode::Char('t'), ui),
             _ => {}
         }
+    }
+
+    fn help(&self) -> &'static [(&'static str, &'static str, &'static str)] {
+        &[
+            ("j k  ↑ ↓", "elegir (o pasar el ratón)", "pick (or hover)"),
+            ("enter", "conectar, desconectar o emparejar (o clic)", "connect, disconnect or pair (or click)"),
+            ("s", "buscar dispositivos cerca, o dejar de buscar", "scan for devices nearby, or stop"),
+            ("p", "prender o apagar el Bluetooth", "turn Bluetooth on or off"),
+            ("t", "confianza: que se conecte solo (o clic de en medio)", "trust: let it connect by itself (or middle click)"),
+            ("x", "olvidarlo (dos veces)", "forget it (twice)"),
+        ]
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {

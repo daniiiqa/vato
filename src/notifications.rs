@@ -38,6 +38,7 @@ pub struct Notifications {
     notes: Vec<Note>, // la más nueva primero
     dnd: bool,
     sel: usize,
+    top: usize, // desde qué renglón se ve la lista
     dirty: Arc<AtomicBool>,
     last: Option<Instant>,
     error: Option<String>,
@@ -120,6 +121,7 @@ impl Notifications {
             notes: Vec::new(),
             dnd: false,
             sel: 0,
+            top: 0,
             dirty,
             last: None,
             error: None,
@@ -235,7 +237,8 @@ impl Tab for Notifications {
         let h = inner.height as usize;
         let first_row = lines.len();
         let room = h.saturating_sub(first_row);
-        let top = self.sel.saturating_sub(room.saturating_sub(1));
+        self.top = crate::keep_visible(self.top, self.sel, room, self.notes.len());
+        let top = self.top;
         let (sel_style, mark) = look.sel(true);
         self.rows.clear();
         for (i, n) in self.notes.iter().enumerate().skip(top).take(room) {
@@ -258,6 +261,7 @@ impl Tab for Notifications {
             ]));
         }
         f.render_widget(Paragraph::new(lines), inner);
+        crate::help::count(f.buffer_mut(), list_a, self.sel + 1, self.notes.len(), Style::new().fg(t.muted));
         if self.clear {
             let msg = format!(" {} C {} · esc {} ", l("¿Borrar todas?", "Clear all?"), l("sí", "yes"), l("no", "no"));
             let r = Rect {
@@ -315,13 +319,11 @@ impl Tab for Notifications {
             }
             return true;
         }
+        if let Some(i) = crate::jump(&k, self.sel, self.notes.len(), self.rows.len()) {
+            self.sel = i;
+            return true;
+        }
         match k.code {
-            KeyCode::Down | KeyCode::Char('j') => self.sel = (self.sel + 1).min(self.notes.len().saturating_sub(1)),
-            KeyCode::Up | KeyCode::Char('k') => self.sel = self.sel.saturating_sub(1),
-            KeyCode::PageDown => self.sel = (self.sel + 10).min(self.notes.len().saturating_sub(1)),
-            KeyCode::PageUp => self.sel = self.sel.saturating_sub(10),
-            KeyCode::Home | KeyCode::Char('g') => self.sel = 0,
-            KeyCode::End | KeyCode::Char('G') => self.sel = self.notes.len().saturating_sub(1),
             // lo que pide la notificación (abrir la app, el archivo…)
             KeyCode::Enter => {
                 let Some(n) = self.notes.get(self.sel).cloned() else { return true };
@@ -362,6 +364,14 @@ impl Tab for Notifications {
         true
     }
 
+    fn hover(&mut self, _x: u16, y: u16) {
+        if !self.clear
+            && let Some(&(_, i)) = self.rows.iter().find(|r| r.0 == y)
+        {
+            self.sel = i;
+        }
+    }
+
     fn scroll(&mut self, _x: u16, _y: u16, down: bool, _ui: &mut Ui) {
         self.sel = if down { (self.sel + 1).min(self.notes.len().saturating_sub(1)) } else { self.sel.saturating_sub(1) };
     }
@@ -374,10 +384,21 @@ impl Tab for Notifications {
         let Some(&(_, i)) = self.rows.iter().find(|r| r.0 == y) else { return };
         self.sel = i;
         match b {
-            MouseButton::Left if double => self.press(KeyCode::Enter, ui),
-            MouseButton::Right => self.dismiss(ui),
+            MouseButton::Left if !double => self.press(KeyCode::Enter, ui),
+            MouseButton::Middle => self.dismiss(ui),
             _ => {}
         }
+    }
+
+    fn help(&self) -> &'static [(&'static str, &'static str, &'static str)] {
+        &[
+            ("j k  ↑ ↓", "elegir (o pasar el ratón)", "pick (or hover)"),
+            ("enter", "abrir lo que pide (o clic)", "open what it's about (or click)"),
+            ("x", "quitarla (o clic de en medio)", "dismiss it (or middle click)"),
+            ("C", "borrar todas (dos veces)", "clear them all (twice)"),
+            ("d", "no molestar", "do not disturb"),
+            ("p", "en qué esquina salen", "which corner they show up in"),
+        ]
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {

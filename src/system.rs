@@ -81,6 +81,7 @@ pub struct System {
     procs: Vec<Proc>, // todos, ya ordenados; la lista muestra los que pasan el filtro
     sort: Sort,
     sel: usize,
+    top: usize, // desde qué renglón se ve la lista
     follow: bool, // la selección sigue a su proceso (ya te moviste) o se queda en su fila
     filter: String,
     typing: bool,
@@ -101,6 +102,22 @@ struct Hits {
     mem_col: (u16, u16),
     gpu: Rect,
     gpu_rows: Vec<(u16, i32)>, // fila de pantalla → pid
+    disks: Vec<(Rect, String)>, // la fila de cada disco → su punto de montaje
+}
+
+/// taco en su propia ventana (como SUPER+E), con estos argumentos.
+fn open_taco(args: &[&str], ui: &mut Ui) {
+    let ok = std::process::Command::new("setsid")
+        .args(["-f", "kitty", "--class", "taco", "-e", "taco"])
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        ui.warn(l("Falta taco (o kitty)", "taco (or kitty) is missing"));
+    }
 }
 
 fn read(p: &str) -> String {
@@ -249,6 +266,7 @@ impl System {
             procs: Vec::new(),
             sort: Sort::Cpu,
             sel: 0,
+            top: 0,
             follow: false,
             filter: String::new(),
             typing: false,
@@ -757,7 +775,11 @@ impl Tab for System {
         if st > 0 {
             lines.push(meter("swap", (st - sf) as f64 / st as f64, format!("{}/{}", human((st - sf) as f64), human(st as f64))));
         }
+        self.hits.disks.clear();
         for (mnt, used, total) in &self.disks {
+            if (lines.len() as u16) < inner.height {
+                self.hits.disks.push((Rect { x: inner.x, y: inner.y + lines.len() as u16, width: inner.width, height: 1 }, mnt.clone()));
+            }
             let name = if mnt == "/" { "/".to_string() } else { mnt.rsplit('/').next().unwrap_or(mnt).to_string() };
             let name: String = name.chars().take(7).collect();
             lines.push(meter(&name, *used as f64 / *total as f64, format!("{}/{}", human(*used as f64), human(*total as f64))));
@@ -813,7 +835,7 @@ impl Tab for System {
 
         // procesos
         let view = self.view();
-        let mut title = format!(" {} {} · {} ", look.tx(l("procesos", "processes")), view.len(), look.tx(match self.sort {
+        let mut title = format!(" {} · {} ", look.tx(l("procesos", "processes")), look.tx(match self.sort {
             Sort::Cpu => l("por cpu", "by cpu"),
             Sort::Mem => l("por memoria", "by memory"),
         }));
@@ -832,7 +854,8 @@ impl Tab for System {
             format!(" {:>7}  {:<nw$} {:>6} {:>8}", "pid", look.tx(l("nombre", "name")), "cpu", look.tx("mem")),
             Style::new().fg(t.muted).bold(),
         )];
-        let first = self.sel.saturating_sub(h.saturating_sub(3));
+        self.top = crate::keep_visible(self.top, self.sel, h.saturating_sub(1), view.len());
+        let first = self.top;
         let (sel_style, mark) = look.sel(true);
         let cx = inner.x + 1 + 7 + 2 + nw as u16 + 1;
         self.hits.procs = inner;
@@ -860,6 +883,7 @@ impl Tab for System {
             lines.push(Line::from(spans));
         }
         f.render_widget(Paragraph::new(lines), inner);
+        crate::help::count(f.buffer_mut(), bottom, self.sel + 1, view.len(), Style::new().fg(t.muted));
 
         // abajo del recuadro: confirmar cierre o lo que vas buscando
         let prompt = if let Some((pids, name)) = &self.kill {
@@ -926,11 +950,15 @@ impl Tab for System {
             self.follow = false;
             return true;
         }
+        let page = self.hits.rows.len().max(1) as isize;
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
+            KeyCode::Char('d') if ctrl => self.move_sel((page / 2).max(1)),
+            KeyCode::Char('u') if ctrl => self.move_sel(-(page / 2).max(1)),
             KeyCode::Down | KeyCode::Char('j') => self.move_sel(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_sel(-1),
-            KeyCode::PageDown => self.move_sel(15),
-            KeyCode::PageUp => self.move_sel(-15),
+            KeyCode::PageDown => self.move_sel(page),
+            KeyCode::PageUp => self.move_sel(-page),
             KeyCode::Home | KeyCode::Char('g') => {
                 self.sel = 0;
                 self.follow = false;
@@ -982,9 +1010,21 @@ impl Tab for System {
                 }
             }
             KeyCode::Char('v') if self.gpu.is_some() => self.gpu_view = !self.gpu_view,
+            // el disco lleno: qué se puede borrar (la limpieza de taco)
+            KeyCode::Char('D') => open_taco(&["--limpia"], ui),
             _ => return false,
         }
         true
+    }
+
+    fn hover(&mut self, x: u16, y: u16) {
+        if self.kill.is_none()
+            && !self.typing
+            && self.hits.procs.contains(Position { x, y })
+            && let Some(&(_, i)) = self.hits.rows.iter().find(|r| r.0 == y)
+        {
+            self.sel = i;
+        }
     }
 
     fn scroll(&mut self, x: u16, y: u16, down: bool, _ui: &mut Ui) {
@@ -992,19 +1032,25 @@ impl Tab for System {
             let max = self.gpu_procs.len().saturating_sub(1);
             self.gpu_top = if down { (self.gpu_top + 1).min(max) } else { self.gpu_top.saturating_sub(1) };
         } else {
-            self.move_sel(if down { 3 } else { -3 });
+            self.move_sel(if down { 1 } else { -1 });
         }
     }
 
-    fn click(&mut self, x: u16, y: u16, b: MouseButton, double: bool, ui: &mut Ui) {
+    fn click(&mut self, x: u16, y: u16, b: MouseButton, _double: bool, ui: &mut Ui) {
         // con la pregunta de cerrar abierta, un clic en otro lado la cancela
         if self.kill.take().is_some() {
             return;
         }
         self.typing = false;
+        // un disco: abrirlo en taco con lo que pesa cada carpeta
+        if let Some((_, mnt)) = self.hits.disks.iter().find(|(r, _)| r.contains(Position { x, y })) {
+            let mnt = mnt.clone();
+            open_taco(&["--peso", &mnt], ui);
+            return;
+        }
         if let Some(&(_, pid)) = self.hits.gpu_rows.iter().find(|r| r.0 == y && self.hits.gpu.contains(Position { x, y })) {
             self.select_pid(pid);
-            if double || b == MouseButton::Right {
+            if b == MouseButton::Middle {
                 self.press(KeyCode::Char('x'), ui);
             }
             return;
@@ -1023,9 +1069,22 @@ impl Tab for System {
         let Some(&(_, i)) = self.hits.rows.iter().find(|r| r.0 == y) else { return };
         self.sel = i;
         self.follow = true;
-        if double || b == MouseButton::Right {
+        if b == MouseButton::Middle {
             self.press(KeyCode::Char('x'), ui);
         }
+    }
+
+    fn help(&self) -> &'static [(&'static str, &'static str, &'static str)] {
+        &[
+            ("j k  ↑ ↓", "elegir (o pasar el ratón)", "pick (or hover)"),
+            ("c  m", "ordenar por CPU o por memoria (o clic en la columna)", "sort by CPU or memory (or click the column)"),
+            ("a", "juntar los procesos del mismo programa", "group the processes of a program"),
+            ("/", "buscar; esc lo quita", "search; esc clears it"),
+            ("x", "cerrar el proceso: pregunta (o clic de en medio)", "kill the process: it asks (or middle click)"),
+            ("X", "con una búsqueda, cerrar todos los que coinciden", "with a search, kill every match"),
+            ("v", "la GPU, si no cabe junto a los procesos", "the GPU, when it doesn't fit next to the processes"),
+            ("D", "hacer espacio en el disco (taco)", "free up disk space (taco)"),
+        ]
     }
 
     fn hints(&self) -> Vec<(&'static str, &'static str)> {
@@ -1041,6 +1100,7 @@ impl Tab for System {
             ("a", if self.group { l("desagrupar", "ungroup") } else { l("agrupar", "group") }),
             ("/", l("buscar", "search")),
             ("x", l("cerrar proceso", "kill")),
+            ("D", l("hacer espacio", "free up space")),
         ];
         if !self.filter.is_empty() {
             v.push(("X", l("cerrar por nombre", "pkill name")));

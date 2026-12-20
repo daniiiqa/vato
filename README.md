@@ -26,14 +26,16 @@ vato notifications  (o notif)
 | **system** | CPU por núcleo y gráfica; GPU con reloj, consumo, ventilador, temperaturas y qué procesos la usan (gráficos, video, VRAM); RAM, swap, discos, red; procesos (buscar con `/`, agrupar con `a`, cerrar con `x`, cerrar por nombre como pkill con `X`) | `/proc`, `/sys` y el fdinfo de DRM (AMD; por proceso también Intel) |
 | **notifications** | el historial de [arre](https://github.com/daniiiqa/arre): abrir lo que pide cada una, quitarlas, borrar todas, no molestar y dónde salen | arre por D-Bus |
 
-Teclas: `1`–`5` o `tab` cambian de pestaña, `j`/`k` se mueven, `enter` hace
-lo obvio de cada fila; la línea de abajo dice el resto. `q` sale.
+Teclas: `1`–`5` o `tab` cambian de pestaña, `j`/`k` se mueven (`g`/`G` o inicio/fin a los extremos, página lo
+que se ve), `enter` hace
+lo obvio de cada fila; la línea de abajo dice el resto y `?` (o F1) las enseña todas. `esc` cancela lo
+abierto y, si no hay nada, sale; `q` sale.
 
 Ratón, como en rola: clic en una pestaña o en una tecla de la línea de abajo
-hace lo mismo que la tecla; en las listas, clic elige, doble clic es `enter` y
-clic derecho la otra acción (audio: mudo; bluetooth: confianza; red: olvidar;
+hace lo mismo que la tecla; en las listas, pasar el ratón elige, un clic es `enter`,
+el derecho regresa (nunca cierra vato) y el de en medio es la otra acción (audio: mudo; bluetooth: confianza; red: olvidar;
 procesos: cerrar). En audio, clic o arrastrar sobre la barra pone el volumen,
-la rueda sobre una fila le sube o baja, y clic medio abre puerto/perfil. En
+la rueda sobre una fila le sube o baja; `p` abre puerto/perfil. En
 sistema, clic en `cpu` o `mem` ordena y clic en un proceso de la GPU lo busca
 en la lista.
 

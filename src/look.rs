@@ -268,7 +268,8 @@ impl Look {
             primary: rgb(primary),
             accent: rgb(accent),
             fg: rgb(fg),
-            muted: mix(fg, bg, 0.55),
+            // en los looks translúcidos leña deja uno que se lee sobre el wallpaper
+            muted: c.get("#muted").map_or_else(|| mix(fg, bg, 0.55), |&m| rgb(m)),
             border: mix(fg, bg, 0.22),
             hl: mix(primary, bg, 0.35),
             red: rgb(get("color9", get("color1", (0xe0, 0x45, 0x2b)))),
